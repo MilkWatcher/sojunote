@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>notepad</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      background: #000;
+      color: #d4d4d4;
+      font-family: 'Courier New', monospace;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      padding: 48px 64px;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 32px;
+    }
+
+    h1 {
+      font-size: 11px;
+      font-weight: 400;
+      letter-spacing: 0.15em;
+      text-transform: uppercase;
+      color: #3a3a3a;
+      user-select: none;
+    }
+
+    #status {
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      color: #2a2a2a;
+      transition: color 0.6s ease;
+    }
+
+    #status.saved { color: #3a5a3a; }
+
+    #editor {
+      flex: 1;
+      width: 100%;
+      background: transparent;
+      border: none;
+      outline: none;
+      resize: none;
+      color: #c8c8c8;
+      font-family: inherit;
+      font-size: 15px;
+      line-height: 1.75;
+      caret-color: #888;
+    }
+
+    #editor::placeholder { color: #2a2a2a; }
+
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #1a1a1a; border-radius: 2px; }
+
+    @media (max-width: 600px) {
+      body { padding: 28px 24px; }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>notepad</h1>
+    <span id="status">—</span>
+  </header>
+
+  <textarea id="editor" spellcheck="false" placeholder="start typing..."></textarea>
+
+  <script>
+    const KEY = 'notepad:renelsonb';
+    const editor = document.getElementById('editor');
+    const status = document.getElementById('status');
+    let saveTimer;
+
+    editor.value = localStorage.getItem(KEY) || '';
+
+    editor.addEventListener('input', () => {
+      status.className = '';
+      status.textContent = '·';
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 800);
+    });
+
+    function save() {
+      localStorage.setItem(KEY, editor.value);
+      status.textContent = 'saved';
+      status.className = 'saved';
+      setTimeout(() => { status.textContent = '—'; status.className = ''; }, 2000);
+    }
+
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+  </script>
+
+</body>
+</html>
