@@ -5,13 +5,15 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QTabWidget, QWidget,
     QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
     QColorDialog, QDialog, QLabel, QLineEdit, QPushButton,
-    QHBoxLayout, QCheckBox, QInputDialog, QSizePolicy, QToolButton
+    QHBoxLayout, QCheckBox, QInputDialog, QSizePolicy, QToolButton,
+    QComboBox
 )
 from PyQt5.QtGui import (
     QTextCharFormat, QColor, QFont, QTextCursor, QKeySequence,
-    QIcon, QTextDocument, QPixmap, QPainter
+    QIcon, QTextDocument, QPixmap, QPainter, QSyntaxHighlighter,
+    QTextBlockFormat
 )
-from PyQt5.QtCore import Qt, QSize, QRect
+from PyQt5.QtCore import Qt, QSize, QRect, QTimer
 from PyQt5.QtPrintSupport import QPrinter, QPrintDialog
 
 
@@ -21,6 +23,7 @@ BORDER = "#1e1e1e"
 TEXT   = "#d0d0d0"
 DIM    = "#444"
 ACCENT = "#2a2a2a"
+CODE_BG = "#111111"
 
 # (bg, letter, fg_contrast, display_name)
 HIGHLIGHT_COLORS = [
@@ -48,6 +51,94 @@ TEXT_COLORS = [
     ("#ff80ab", "K", "Pink"),
 ]
 
+# Language index list — state = 100 + index means "in code block, this language"
+LANGUAGES = ['', 'python', 'py', 'javascript', 'js', 'ts', 'typescript',
+             'css', 'html', 'bash', 'sh', 'json', 'rust', 'go', 'cpp', 'c', 'java']
+
+LANG_MAP = {lang: i for i, lang in enumerate(LANGUAGES)}
+
+SYNTAX_RULES = {
+    'python': [
+        (r'\b(def|class|import|from|return|if|elif|else|for|while|try|except|finally|with|as|pass|break|continue|and|or|not|in|is|None|True|False|lambda|yield|async|await|raise|global|nonlocal|del|assert)\b', '#cc99cd'),
+        (r'#[^\n]*',                            '#6a9955'),
+        (r'"""[\s\S]*?"""',                     '#ce9178'),
+        (r"'''[\s\S]*?'''",                     '#ce9178'),
+        (r'"[^"\\]*(?:\\.[^"\\]*)*"',           '#ce9178'),
+        (r"'[^'\\]*(?:\\.[^'\\]*)*'",           '#ce9178'),
+        (r'\b\d+\.?\d*\b',                      '#b5cea8'),
+        (r'\b(print|len|range|int|str|float|list|dict|set|tuple|type|open|super|self)\b', '#9cdcfe'),
+    ],
+    'javascript': [
+        (r'\b(const|let|var|function|return|if|else|for|while|do|class|extends|import|export|from|async|await|new|this|typeof|instanceof|null|undefined|true|false|switch|case|break|continue|try|catch|finally|throw|of|in)\b', '#cc99cd'),
+        (r'//[^\n]*',                           '#6a9955'),
+        (r'/\*[\s\S]*?\*/',                     '#6a9955'),
+        (r'`[^`]*`',                            '#ce9178'),
+        (r'"[^"\\]*(?:\\.[^"\\]*)*"',           '#ce9178'),
+        (r"'[^'\\]*(?:\\.[^'\\]*)*'",           '#ce9178'),
+        (r'\b\d+\.?\d*\b',                      '#b5cea8'),
+        (r'\b(console|document|window|Math|Array|Object|String|Promise|fetch)\b', '#9cdcfe'),
+    ],
+    'css': [
+        (r'[a-zA-Z-]+(?=\s*:)',                 '#9cdcfe'),
+        (r':\s*[^;{}\n]+',                      '#ce9178'),
+        (r'#[0-9a-fA-F]{3,8}\b',               '#d4a76a'),
+        (r'/\*[\s\S]*?\*/',                     '#6a9955'),
+        (r'\b\d+\.?\d*(px|em|rem|vh|vw|%|s|ms|pt|fr|deg|turn)?\b', '#b5cea8'),
+        (r'@[a-zA-Z-]+',                        '#c586c0'),
+        (r':[a-zA-Z-]+',                        '#4ec9b0'),
+    ],
+    'html': [
+        (r'<!--[\s\S]*?-->',                    '#6a9955'),
+        (r'</?\w+',                             '#4ec9b0'),
+        (r'>',                                  '#4ec9b0'),
+        (r'\b[\w-]+=',                          '#9cdcfe'),
+        (r'"[^"]*"',                            '#ce9178'),
+        (r"'[^']*'",                            '#ce9178'),
+        (r'&[a-zA-Z]+;',                        '#d4a76a'),
+    ],
+    'bash': [
+        (r'#[^\n]*',                            '#6a9955'),
+        (r'\b(if|then|else|elif|fi|for|while|do|done|case|esac|function|return|exit|echo|export|local|readonly|shift|source|alias|unset)\b', '#cc99cd'),
+        (r'"[^"\\]*(?:\\.[^"\\]*)*"',           '#ce9178'),
+        (r"'[^']*'",                            '#ce9178'),
+        (r'\$\{?[\w@#?*!-]+\}?',               '#9cdcfe'),
+        (r'\b\d+\b',                            '#b5cea8'),
+    ],
+    'json': [
+        (r'"[^"\\]*(?:\\.[^"\\]*)*"\s*:',       '#9cdcfe'),
+        (r':\s*"[^"\\]*(?:\\.[^"\\]*)*"',       '#ce9178'),
+        (r'\b(true|false|null)\b',              '#cc99cd'),
+        (r'\b\d+\.?\d*\b',                      '#b5cea8'),
+    ],
+}
+SYNTAX_RULES['cpp'] = [
+    (r'//[^\n]*',                           '#6a9955'),
+    (r'/\*[\s\S]*?\*/',                     '#6a9955'),
+    (r'\b(int|float|double|char|bool|void|long|short|unsigned|signed|auto|const|static|inline|virtual|override|explicit|extern|register|volatile|mutable|struct|class|enum|union|namespace|template|typename|public|private|protected|new|delete|return|if|else|for|while|do|switch|case|break|continue|try|catch|throw|using|typedef|nullptr|true|false|this|operator)\b', '#cc99cd'),
+    (r'#\s*(include|define|pragma|ifdef|ifndef|endif|if|else|elif|undef)',  '#c586c0'),
+    (r'<[a-zA-Z_/][^>]*>',                 '#ce9178'),
+    (r'"[^"\\]*(?:\\.[^"\\]*)*"',           '#ce9178'),
+    (r"'[^'\\]*(?:\\.[^'\\]*)*'",           '#ce9178'),
+    (r'\b\d+\.?\d*[fFlLuU]*\b',            '#b5cea8'),
+    (r'\b(std|cout|cin|endl|vector|string|map|set|pair|make_pair|push_back|size|begin|end)\b', '#9cdcfe'),
+]
+SYNTAX_RULES['java'] = [
+    (r'//[^\n]*',                           '#6a9955'),
+    (r'/\*[\s\S]*?\*/',                     '#6a9955'),
+    (r'\b(int|float|double|char|boolean|void|long|short|byte|final|static|abstract|synchronized|volatile|transient|native|strictfp|class|interface|enum|extends|implements|new|return|if|else|for|while|do|switch|case|break|continue|try|catch|finally|throw|throws|import|package|public|private|protected|super|this|instanceof|null|true|false)\b', '#cc99cd'),
+    (r'@[A-Za-z]+',                         '#c586c0'),
+    (r'"[^"\\]*(?:\\.[^"\\]*)*"',           '#ce9178'),
+    (r"'[^'\\]*(?:\\.[^'\\]*)*'",           '#ce9178'),
+    (r'\b\d+\.?\d*[fFdDlL]?\b',            '#b5cea8'),
+    (r'\b(System|String|Integer|Boolean|List|ArrayList|Map|HashMap|Set|HashSet|Object|Math|Arrays|Collections)\b', '#9cdcfe'),
+]
+SYNTAX_RULES['py']         = SYNTAX_RULES['python']
+SYNTAX_RULES['js']         = SYNTAX_RULES['javascript']
+SYNTAX_RULES['ts']         = SYNTAX_RULES['javascript']
+SYNTAX_RULES['typescript'] = SYNTAX_RULES['javascript']
+SYNTAX_RULES['sh']         = SYNTAX_RULES['bash']
+SYNTAX_RULES['c']          = SYNTAX_RULES['cpp']
+
 QSS = f"""
 QMainWindow, QWidget {{ background: {DARK}; color: {TEXT}; }}
 QMenuBar {{ background: {PANEL}; color: {TEXT}; border-bottom: 1px solid {BORDER}; padding: 2px; }}
@@ -64,7 +155,7 @@ QToolBar QToolButton:checked {{ background: #1c2c1c; color: #66bb6a; }}
 QToolBar::separator {{ background: {BORDER}; width: 1px; margin: 3px 3px; }}
 QTabWidget::pane {{ border: none; background: {DARK}; }}
 QTabBar {{ background: {PANEL}; }}
-QTabBar::tab {{ background: {PANEL}; color: {DIM}; padding: 6px 16px; border: none; border-right: 1px solid {BORDER}; min-width: 80px; font-size: 12px; }}
+QTabBar::tab {{ background: {PANEL}; color: {DIM}; padding: 3px 10px; border: none; border-right: 1px solid {BORDER}; min-width: 50px; font-size: 11px; }}
 QTabBar::tab:selected {{ background: {DARK}; color: {TEXT}; border-bottom: 2px solid #66bb6a; }}
 QTabBar::tab:hover {{ background: {ACCENT}; color: {TEXT}; }}
 QTextEdit {{ background: {DARK}; color: {TEXT}; border: none; padding: 32px 48px; font-family: 'Consolas'; font-size: 14px; selection-background-color: #1e3a1e; }}
@@ -84,6 +175,10 @@ QLabel {{ color: {TEXT}; }}
 QCheckBox {{ color: {TEXT}; }}
 QCheckBox::indicator {{ background: {PANEL}; border: 1px solid {BORDER}; width: 12px; height: 12px; border-radius: 2px; }}
 QCheckBox::indicator:checked {{ background: #2a5a2a; border-color: #66bb6a; }}
+QComboBox {{ background: {PANEL}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 3px; padding: 2px 6px; font-size: 11px; min-width: 80px; }}
+QComboBox:hover {{ border-color: #333; }}
+QComboBox::drop-down {{ border: none; width: 16px; }}
+QComboBox QAbstractItemView {{ background: {PANEL}; color: {TEXT}; border: 1px solid {BORDER}; selection-background-color: {ACCENT}; }}
 """
 
 
@@ -101,6 +196,206 @@ def _swatch_icon(bg_hex, letter, fg_hex, size=22):
     painter.end()
     return QIcon(px)
 
+
+# ── Syntax highlighter ────────────────────────────────────────────────────────
+
+FENCE_HEADER_BG = "#161616"   # slightly lighter than CODE_BG for header/footer rows
+
+class CodeHighlighter(QSyntaxHighlighter):
+    def highlightBlock(self, text):
+        prev = self.previousBlockState()
+        in_block = prev >= 100
+        lang_idx  = (prev - 100) if in_block else 0
+
+        stripped = text.strip()
+        is_fence = stripped.startswith('```')
+
+        if is_fence:
+            if not in_block:
+                lang_str = stripped[3:].strip().lower()
+                lang_idx = LANG_MAP.get(lang_str, 0)
+                self.setCurrentBlockState(100 + lang_idx)
+                # Header row: hide backticks, show language label
+                tick_end = text.find('`', 0)
+                lang_start = tick_end + 3  # after ```
+                # Make backticks invisible
+                invis = QTextCharFormat()
+                invis.setBackground(QColor(FENCE_HEADER_BG))
+                invis.setForeground(QColor(FENCE_HEADER_BG))
+                invis.setFontFamily("Consolas")
+                self.setFormat(0, lang_start, invis)
+                # Language label — dim but readable
+                if lang_start < len(text):
+                    label_fmt = QTextCharFormat()
+                    label_fmt.setBackground(QColor(FENCE_HEADER_BG))
+                    label_fmt.setForeground(QColor("#606060"))
+                    label_fmt.setFontFamily("Consolas")
+                    label_fmt.setFontPointSize(10)
+                    self.setFormat(lang_start, len(text) - lang_start, label_fmt)
+            else:
+                self.setCurrentBlockState(0)
+                # Footer row: invisible
+                foot = QTextCharFormat()
+                foot.setBackground(QColor(FENCE_HEADER_BG))
+                foot.setForeground(QColor(FENCE_HEADER_BG))
+                foot.setFontFamily("Consolas")
+                self.setFormat(0, len(text), foot)
+            return
+
+        if in_block:
+            self.setCurrentBlockState(100 + lang_idx)
+            base = QTextCharFormat()
+            base.setBackground(QColor(CODE_BG))
+            base.setForeground(QColor("#d4d4d4"))
+            base.setFontFamily("Consolas")
+            self.setFormat(0, len(text), base)
+            lang_name = LANGUAGES[lang_idx] if lang_idx < len(LANGUAGES) else ''
+            for pattern, color in SYNTAX_RULES.get(lang_name, []):
+                for m in re.finditer(pattern, text):
+                    fmt = QTextCharFormat()
+                    fmt.setForeground(QColor(color))
+                    self.setFormat(m.start(), m.end() - m.start(), fmt)
+        else:
+            self.setCurrentBlockState(0)
+
+
+# ── Auto-pair editor ──────────────────────────────────────────────────────────
+
+class PadEditor(QTextEdit):
+    PAIRS = {'(': ')', '[': ']', '{': '}', '"': '"', "'": "'"}
+    CLOSE = set(PAIRS.values())
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._fmt_applying = False
+        self._fmt_timer = QTimer(self)
+        self._fmt_timer.setSingleShot(True)
+        self._fmt_timer.setInterval(120)
+        self._fmt_timer.timeout.connect(self._apply_block_formats)
+        self.document().contentsChanged.connect(self._schedule_fmt)
+
+    def _schedule_fmt(self):
+        if not self._fmt_applying:
+            self._fmt_timer.start()
+
+    def _apply_block_formats(self):
+        self._fmt_applying = True
+        doc = self.document()
+        block = doc.begin()
+        in_code = False
+        while block.isValid():
+            stripped = block.text().strip()
+            is_fence = stripped.startswith('```')
+            if is_fence:
+                is_header = not in_code
+                in_code = not in_code
+                bg = QColor(FENCE_HEADER_BG)
+                top    = 8 if is_header else 0
+                bottom = 0 if is_header else 8
+            elif in_code:
+                bg     = QColor(CODE_BG)
+                top    = 0
+                bottom = 0
+            else:
+                bg     = QColor(DARK)
+                top    = 0
+                bottom = 0
+            cur_fmt = block.blockFormat()
+            if cur_fmt.background().color() != bg or cur_fmt.topMargin() != top or cur_fmt.bottomMargin() != bottom:
+                new_fmt = QTextBlockFormat(cur_fmt)
+                new_fmt.setBackground(bg)
+                new_fmt.setTopMargin(top)
+                new_fmt.setBottomMargin(bottom)
+                c = QTextCursor(block)
+                c.setBlockFormat(new_fmt)
+            block = block.next()
+        self._fmt_applying = False
+
+    def keyPressEvent(self, event):
+        key = event.text()
+        cursor = self.textCursor()
+
+        # Skip over existing closing char instead of inserting another
+        if key in self.CLOSE and not cursor.hasSelection():
+            peek = self.textCursor()
+            peek.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, 1)
+            if peek.selectedText() == key:
+                peek.clearSelection()
+                self.setTextCursor(peek)
+                return
+
+        # Insert open + close and place cursor between them
+        if key in self.PAIRS and not cursor.hasSelection():
+            close = self.PAIRS[key]
+            cursor.insertText(key + close)
+            cursor.movePosition(QTextCursor.Left, QTextCursor.MoveAnchor, 1)
+            self.setTextCursor(cursor)
+            return
+
+        # Smart backspace: delete both if cursor sits between an empty pair
+        if event.key() == Qt.Key_Backspace and not cursor.hasSelection():
+            pos = cursor.position()
+            before_cur = self.textCursor()
+            before_cur.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, 1)
+            before_ch = before_cur.selectedText()
+            after_cur = self.textCursor()
+            after_cur.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, 1)
+            after_ch = after_cur.selectedText()
+            if before_ch in self.PAIRS and after_ch == self.PAIRS[before_ch]:
+                cursor.deletePreviousChar()
+                cursor.deleteChar()
+                return
+
+        super().keyPressEvent(event)
+
+
+# ── Line number gutter ───────────────────────────────────────────────────────
+
+class LineNumberGutter(QWidget):
+    def __init__(self, editor):
+        super().__init__()
+        self.editor = editor
+        self._w = 36
+        self.setFixedWidth(self._w)
+        self.setVisible(False)
+        editor.verticalScrollBar().valueChanged.connect(self.update)
+        editor.document().blockCountChanged.connect(self._update_width)
+        editor.document().contentsChanged.connect(self.update)
+
+    def _update_width(self, count):
+        digits = len(str(max(1, count)))
+        w = 14 + digits * 8
+        if w != self._w:
+            self._w = w
+            self.setFixedWidth(w)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QColor(DARK))
+        layout = self.editor.document().documentLayout()
+        offset = self.editor.contentOffset()
+        bottom = self.editor.viewport().height()
+        painter.setFont(QFont("Consolas", 9))
+        painter.setPen(QColor("#282828"))
+        block = self.editor.document().begin()
+        n = 0
+        while block.isValid():
+            n += 1
+            br = layout.blockBoundingRect(block)
+            y = br.top() + offset.y()
+            if y + br.height() >= 0 and y <= bottom:
+                painter.drawText(
+                    QRect(0, int(y), self._w - 5, int(br.height())),
+                    Qt.AlignRight | Qt.AlignVCenter, str(n)
+                )
+            elif y > bottom:
+                break
+            block = block.next()
+        painter.end()
+
+
+# ── Find & Replace dialog ─────────────────────────────────────────────────────
 
 class FindReplaceDialog(QDialog):
     def __init__(self, editor, parent=None):
@@ -165,21 +460,32 @@ class FindReplaceDialog(QDialog):
             self.parent().status.showMessage(f"Replaced {count} occurrence(s)", 3000)
 
 
+# ── Tab widget ────────────────────────────────────────────────────────────────
+
 class NoteTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.filepath = None
         self.modified = False
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        self.editor = QTextEdit()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        self.editor = PadEditor()
         self.editor.setAcceptRichText(True)
-        layout.addWidget(self.editor)
+        self._highlighter = CodeHighlighter(self.editor.document())
+        self.gutter = LineNumberGutter(self.editor)
+        row.addWidget(self.gutter)
+        row.addWidget(self.editor)
+        outer.addLayout(row)
 
     def title(self):
         return os.path.basename(self.filepath) if self.filepath else "untitled"
 
+
+# ── Main window ───────────────────────────────────────────────────────────────
 
 class Pad(QMainWindow):
     def __init__(self):
@@ -194,8 +500,20 @@ class Pad(QMainWindow):
         self.tabs.currentChanged.connect(self.on_tab_change)
         self.setCentralWidget(self.tabs)
 
+        add_btn = QToolButton()
+        add_btn.setText(" + ")
+        add_btn.setToolTip("New Tab  (Ctrl+T)")
+        add_btn.setStyleSheet(
+            f"QToolButton {{ background: transparent; color: {DIM}; border: none; "
+            f"padding: 2px 6px; font-size: 13px; }}"
+            f"QToolButton:hover {{ color: {TEXT}; background: {ACCENT}; border-radius: 3px; }}"
+        )
+        add_btn.clicked.connect(self.new_tab)
+        self.tabs.setCornerWidget(add_btn, Qt.TopRightCorner)
+
         self.status = self.statusBar()
         self.status.showMessage("ready")
+        self._line_nums = False
 
         self._build_menus()
         self._build_toolbar()
@@ -208,7 +526,7 @@ class Pad(QMainWindow):
     def current_tab(self):
         return self.tabs.currentWidget()
 
-    # ── Menus ──────────────────────────────────────────────────────────────
+    # ── Menus ─────────────────────────────────────────────────────────────────
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -235,21 +553,33 @@ class Pad(QMainWindow):
         self._action(em, "Paste",      lambda: self.current_editor().paste(),     "Ctrl+V")
         self._action(em, "Select All", lambda: self.current_editor().selectAll(), "Ctrl+A")
         em.addSeparator()
-        self._action(em, "Find & Replace…", self.find_replace, "Ctrl+H")
+        self._action(em, "Find & Replace…", self.find_replace,  "Ctrl+H")
         em.addSeparator()
-        self._action(em, "Insert Link…",    self.insert_link,  "Ctrl+K")
+        self._action(em, "Insert Link…",    self.insert_link,   "Ctrl+K")
+        self._action(em, "Insert Code Block", self.insert_code_block, "Ctrl+Shift+K")
 
         vm = mb.addMenu("View")
-        self._action(vm, "Zoom In",       self.zoom_in,        "Ctrl++")
-        self._action(vm, "Zoom Out",      self.zoom_out,       "Ctrl+-")
-        self._action(vm, "Reset Zoom",    self.zoom_reset,     "Ctrl+0")
+        self._action(vm, "Zoom In",           self.zoom_in,            "Ctrl++")
+        self._action(vm, "Zoom Out",          self.zoom_out,           "Ctrl+-")
+        self._action(vm, "Reset Zoom",        self.zoom_reset,         "Ctrl+0")
         vm.addSeparator()
-        self._action(vm, "Toggle Toolbar", self.toggle_toolbar)
+        self._action(vm, "Toggle Line Numbers", self.toggle_line_numbers, "Ctrl+L")
+        self._action(vm, "Toggle Toolbar",    self.toggle_toolbar)
 
         fmt = mb.addMenu("Format")
         self._action(fmt, "Bold",      self.toggle_bold,      "Ctrl+B")
         self._action(fmt, "Italic",    self.toggle_italic,    "Ctrl+I")
         self._action(fmt, "Underline", self.toggle_underline, "Ctrl+U")
+        fmt.addSeparator()
+        self._action(fmt, "Heading 1", lambda: self.set_heading(22), "Ctrl+1")
+        self._action(fmt, "Heading 2", lambda: self.set_heading(17), "Ctrl+2")
+        self._action(fmt, "Heading 3", lambda: self.set_heading(13), "Ctrl+3")
+        fmt.addSeparator()
+        fm_sub = fmt.addMenu("Font")
+        for fname in ("Consolas", "Times New Roman", "Helvetica"):
+            a = QAction(fname, self)
+            a.triggered.connect(lambda _, f=fname: self.set_font_family(f))
+            fm_sub.addAction(a)
         fmt.addSeparator()
         tc = fmt.addMenu("Text Color")
         for hex_c, _, name in TEXT_COLORS:
@@ -275,7 +605,7 @@ class Pad(QMainWindow):
         menu.addAction(a)
         return a
 
-    # ── Toolbar ────────────────────────────────────────────────────────────
+    # ── Toolbar ───────────────────────────────────────────────────────────────
 
     def _add_swatch_btn(self, bg, letter, fg, tip, fn):
         btn = QToolButton()
@@ -288,8 +618,28 @@ class Pad(QMainWindow):
             f"QToolButton {{ border: none; border-radius: 3px; padding: 2px; }}"
             f"QToolButton:hover {{ background: {ACCENT}; }}"
         )
+        return self.toolbar.addWidget(btn)  # returns QWidgetAction
+
+    def _collapse_btn(self, label):
+        btn = QToolButton()
+        btn.setText(label)
+        btn.setToolTip("Collapse / expand")
+        btn.setStyleSheet(
+            f"QToolButton {{ background: transparent; color: {DIM}; border: none; "
+            f"padding: 1px 3px; font-size: 10px; border-radius: 2px; }}"
+            f"QToolButton:hover {{ background: {ACCENT}; color: {TEXT}; }}"
+        )
         self.toolbar.addWidget(btn)
         return btn
+
+    def _toggle_section(self, btn, actions):
+        if not actions:
+            return
+        show = not actions[0].isVisible()
+        for a in actions:
+            a.setVisible(show)
+        t = btn.text()
+        btn.setText(t.replace("◀", "▶") if not show else t.replace("▶", "◀"))
 
     def _build_toolbar(self):
         self.toolbar = QToolBar("Format")
@@ -313,32 +663,54 @@ class Pad(QMainWindow):
         self.act_underline = tb("U", self.toggle_underline, "Ctrl+U", True, "Underline")
         self.toolbar.addSeparator()
 
-        # Text color swatches — letter in the color, dark bg
+        tc_btn = self._collapse_btn("◀ color")
+        self._tc_widgets = []
         for hex_c, ltr, name in TEXT_COLORS[1:]:
-            self._add_swatch_btn(DARK, ltr, hex_c, f"Text: {name}",
-                                 lambda _, c=hex_c: self.set_text_color(c))
+            w = self._add_swatch_btn(DARK, ltr, hex_c, f"Text: {name}",
+                                     lambda _, c=hex_c: self.set_text_color(c))
+            self._tc_widgets.append(w)
+        tc_btn.clicked.connect(lambda: self._toggle_section(tc_btn, self._tc_widgets))
         self.toolbar.addSeparator()
 
-        # Highlight swatches — bold bg color, contrasting letter
+        hl_btn = self._collapse_btn("◀ hl")
+        self._hl_widgets = []
         for bg, ltr, fg, name in HIGHLIGHT_COLORS:
-            self._add_swatch_btn(bg, ltr, fg, f"Highlight: {name}",
-                                 lambda _, b=bg, f=fg: self.set_highlight(b, f))
+            w = self._add_swatch_btn(bg, ltr, fg, f"Highlight: {name}",
+                                     lambda _, b=bg, f=fg: self.set_highlight(b, f))
+            self._hl_widgets.append(w)
+        hl_btn.clicked.connect(lambda: self._toggle_section(hl_btn, self._hl_widgets))
         self.toolbar.addSeparator()
 
-        tb("⌁", self.insert_link, "Ctrl+K", tip="Insert Link")
+        tb("⌁",  self.insert_link,         "Ctrl+K",       tip="Insert Link")
+        tb("</>", self.insert_code_block,   "Ctrl+Shift+K", tip="Insert Code Block")
         self.toolbar.addSeparator()
-        tb("A+", self.zoom_in,  "Ctrl++", tip="Zoom In")
-        tb("A-", self.zoom_out, "Ctrl+-", tip="Zoom Out")
+
+        tb("H1", lambda: self.set_heading(22), tip="Heading 1")
+        tb("H2", lambda: self.set_heading(17), tip="Heading 2")
+        tb("H3", lambda: self.set_heading(13), tip="Heading 3")
+        self.toolbar.addSeparator()
+
+        self.font_combo = QComboBox()
+        self.font_combo.addItems(["Consolas", "Times New Roman", "Helvetica"])
+        self.font_combo.setToolTip("Font")
+        self.font_combo.currentTextChanged.connect(self.set_font_family)
+        self.toolbar.addWidget(self.font_combo)
 
     def toggle_toolbar(self):
         self.toolbar.setVisible(not self.toolbar.isVisible())
 
-    # ── Tabs ───────────────────────────────────────────────────────────────
+    def toggle_line_numbers(self):
+        self._line_nums = not self._line_nums
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).gutter.setVisible(self._line_nums)
+
+    # ── Tabs ──────────────────────────────────────────────────────────────────
 
     def new_tab(self, filepath=None):
         tab = NoteTab(self)
         tab.editor.textChanged.connect(lambda: self.on_text_changed(tab))
         tab.editor.cursorPositionChanged.connect(self.update_format_state)
+        tab.gutter.setVisible(self._line_nums)
         index = self.tabs.addTab(tab, tab.title())
         self.tabs.setCurrentIndex(index)
         if filepath:
@@ -366,11 +738,13 @@ class Pad(QMainWindow):
         self.update_format_state()
 
     def on_text_changed(self, tab):
+        if tab.editor._fmt_applying:
+            return
         tab.modified = True
         idx = self.tabs.indexOf(tab)
         self.tabs.setTabText(idx, "• " + tab.title())
 
-    # ── File ops ───────────────────────────────────────────────────────────
+    # ── File ops ──────────────────────────────────────────────────────────────
 
     def new_window(self):
         Pad().show()
@@ -439,7 +813,7 @@ class Pad(QMainWindow):
         if dlg.exec_() == QPrintDialog.Accepted:
             self.current_editor().print_(printer)
 
-    # ── Format ─────────────────────────────────────────────────────────────
+    # ── Format ────────────────────────────────────────────────────────────────
 
     def toggle_bold(self):
         e = self.current_editor()
@@ -490,8 +864,7 @@ class Pad(QMainWindow):
         color = QColorDialog.getColor(QColor(PANEL), self, "Highlight Color")
         if color.isValid():
             r, g, b = color.red(), color.green(), color.blue()
-            luminance = 0.299 * r + 0.587 * g + 0.114 * b
-            fg = "#000000" if luminance > 128 else "#ffffff"
+            fg = "#000000" if (0.299 * r + 0.587 * g + 0.114 * b) > 128 else "#ffffff"
             self.set_highlight(color.name(), fg)
 
     def _apply_format(self, fmt):
@@ -519,7 +892,35 @@ class Pad(QMainWindow):
             fmt.setFontUnderline(True)
             cursor.insertText(selected or url, fmt)
 
-    # ── Zoom ───────────────────────────────────────────────────────────────
+    def insert_code_block(self):
+        e = self.current_editor()
+        if not e:
+            return
+        lang, ok = QInputDialog.getText(self, "Code Block", "Language (e.g. python, css, js):", text="python")
+        if not ok:
+            return
+        cursor = e.textCursor()
+        # Insert on its own lines
+        cursor.insertText(f"```{lang}\n\n```")
+        # Move cursor to the blank line inside the block
+        cursor.movePosition(QTextCursor.Left, QTextCursor.MoveAnchor, 4)
+        e.setTextCursor(cursor)
+
+    def set_heading(self, pt_size):
+        fmt = QTextCharFormat()
+        fmt.setFontPointSize(pt_size)
+        fmt.setFontWeight(QFont.Bold)
+        self._apply_format(fmt)
+
+    def set_font_family(self, family):
+        e = self.current_editor()
+        if not e:
+            return
+        fmt = QTextCharFormat()
+        fmt.setFontFamily(family)
+        self._apply_format(fmt)
+
+    # ── Zoom (menu only) ──────────────────────────────────────────────────────
 
     def zoom_in(self):
         e = self.current_editor()
@@ -538,14 +939,14 @@ class Pad(QMainWindow):
             font.setPointSize(14)
             e.setFont(font)
 
-    # ── Find ───────────────────────────────────────────────────────────────
+    # ── Find ──────────────────────────────────────────────────────────────────
 
     def find_replace(self):
         e = self.current_editor()
         if e:
             FindReplaceDialog(e, self).exec_()
 
-    # ── State sync ─────────────────────────────────────────────────────────
+    # ── State sync ────────────────────────────────────────────────────────────
 
     def update_format_state(self):
         e = self.current_editor()
@@ -555,7 +956,7 @@ class Pad(QMainWindow):
         self.act_italic.setChecked(e.fontItalic())
         self.act_underline.setChecked(e.fontUnderline())
 
-    # ── Close ──────────────────────────────────────────────────────────────
+    # ── Close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
         for i in range(self.tabs.count()):
