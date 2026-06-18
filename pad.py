@@ -6,7 +6,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
     QColorDialog, QDialog, QLabel, QLineEdit, QPushButton,
     QHBoxLayout, QCheckBox, QInputDialog, QSizePolicy, QToolButton,
-    QComboBox, QSpinBox, QFormLayout
+    QComboBox, QSpinBox, QFormLayout, QMenu
 )
 from PyQt5.QtGui import (
     QTextCharFormat, QColor, QFont, QTextCursor, QKeySequence,
@@ -367,6 +367,95 @@ class PadEditor(QTextEdit):
                     c.insertText('☑' if ch == '☐' else '☐')
                     return
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event):
+        cursor = self.cursorForPosition(event.pos())
+        # Check for image at click position (try char at and char before)
+        img_cursor = None
+        img_fmt = None
+        for c in (cursor,):
+            probe = QTextCursor(c)
+            probe.movePosition(QTextCursor.Right, QTextCursor.KeepAnchor, 1)
+            cf = probe.charFormat()
+            if cf.isImageFormat():
+                img_cursor = probe
+                img_fmt = cf.toImageFormat()
+                break
+            probe2 = QTextCursor(c)
+            probe2.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, 1)
+            cf2 = probe2.charFormat()
+            if cf2.isImageFormat():
+                img_cursor = probe2
+                img_fmt = cf2.toImageFormat()
+                break
+
+        table = cursor.currentTable()
+
+        if img_fmt:
+            menu = QMenu(self)
+            menu.setStyleSheet(self.styleSheet())
+            menu.addAction("Resize…",        lambda: self._img_resize(img_cursor, img_fmt))
+            menu.addAction("Align Left",     lambda: self._img_align(img_cursor, Qt.AlignLeft))
+            menu.addAction("Align Centre",   lambda: self._img_align(img_cursor, Qt.AlignHCenter))
+            menu.addAction("Align Right",    lambda: self._img_align(img_cursor, Qt.AlignRight))
+            menu.exec_(event.globalPos())
+            return
+
+        if table:
+            menu = QMenu(self)
+            menu.setStyleSheet(self.styleSheet())
+            menu.addAction("Set Column Width…", lambda: self._tbl_col_width(cursor, table))
+            menu.addAction("Add Row",            lambda: table.insertRows(table.rows(), 1))
+            menu.addAction("Add Column",         lambda: table.insertColumns(table.columns(), 1))
+            menu.addAction("Remove Row",         lambda: table.removeRows(table.cellAt(cursor).row(), 1) if table.rows() > 1 else None)
+            menu.addAction("Remove Column",      lambda: table.removeColumns(table.cellAt(cursor).column(), 1) if table.columns() > 1 else None)
+            menu.exec_(event.globalPos())
+            return
+
+        super().contextMenuEvent(event)
+
+    def _img_resize(self, img_cursor, img_fmt):
+        cur_w = int(img_fmt.width()) or 400
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Resize Image")
+        dlg.setFixedSize(220, 110)
+        layout = QFormLayout(dlg)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+        w_spin = QSpinBox(); w_spin.setRange(10, 3000); w_spin.setValue(cur_w)
+        layout.addRow("Width (px):", w_spin)
+        btns = QHBoxLayout()
+        ok = QPushButton("Apply"); ok.setDefault(True); ok.clicked.connect(dlg.accept)
+        cn = QPushButton("Cancel"); cn.clicked.connect(dlg.reject)
+        btns.addWidget(ok); btns.addWidget(cn)
+        layout.addRow(btns)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        new_fmt = QTextImageFormat()
+        new_fmt.setName(img_fmt.name())
+        new_fmt.setWidth(w_spin.value())
+        img_cursor.setCharFormat(new_fmt)
+
+    def _img_align(self, img_cursor, alignment):
+        block_fmt = img_cursor.blockFormat()
+        block_fmt.setAlignment(alignment)
+        img_cursor.setBlockFormat(block_fmt)
+
+    def _tbl_col_width(self, cursor, table):
+        cell = table.cellAt(cursor)
+        col = cell.column()
+        w, ok = QInputDialog.getInt(self, "Column Width",
+                                    f"Column {col + 1} width (px):", 100, 10, 2000)
+        if not ok:
+            return
+        fmt = table.format()
+        n = table.columns()
+        existing = list(fmt.columnWidthConstraints())
+        while len(existing) < n:
+            existing.append(QTextLength())
+        existing[col] = QTextLength(QTextLength.FixedLength, w)
+        fmt.setColumnWidthConstraints(existing)
+        table.setFormat(fmt)
 
 
 # ── Table dialog ──────────────────────────────────────────────────────────────
