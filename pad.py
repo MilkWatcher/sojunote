@@ -1015,11 +1015,16 @@ class Pad(QMainWindow):
             "Images (*.png *.jpg *.jpeg *.bmp *.gif *.svg *.webp)")
         if not path:
             return
-        url = QUrl.fromLocalFile(path)
-        img = QTextImageFormat()
-        img.setName(url.toString())
-        img.setWidth(400)
-        e.textCursor().insertImage(img)
+        qimg = QImage(path)
+        if qimg.isNull():
+            QMessageBox.warning(self, "Insert Image", "Could not load image.")
+            return
+        name = QUrl.fromLocalFile(path).toString()
+        e.document().addResource(QTextDocument.ImageResource, QUrl(name), qimg)
+        fmt = QTextImageFormat()
+        fmt.setName(name)
+        fmt.setWidth(min(qimg.width(), 600))
+        e.textCursor().insertImage(fmt)
 
     def set_heading(self, pt_size):
         fmt = QTextCharFormat()
