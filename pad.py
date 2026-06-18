@@ -2,7 +2,18 @@ import sys
 import os
 import re
 import json
+import shutil
+import subprocess
 from datetime import datetime
+
+try:
+    from PyQt5.QtWebEngineWidgets import QWebEngineView
+    _WEBENGINE = True
+except ImportError:
+    _WEBENGINE = False
+
+_COLLAB_DIR   = os.path.join(os.path.expanduser('~'), 'collab-poc')
+_COLLAB_INDEX = os.path.join(_COLLAB_DIR, 'dist-web', 'index.html')
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QTabWidget, QWidget,
     QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
@@ -1067,6 +1078,76 @@ class CanvasTab(QWidget):
         return os.path.basename(self.filepath) if self.filepath else "canvas"
 
 
+# ── Collab tab ────────────────────────────────────────────────────────────────
+
+class CollabTab(QWidget):
+    """Embeds the collab-poc web client in a QWebEngineView."""
+
+    def __init__(self, parent=None, server_url="http://localhost:3000"):
+        super().__init__(parent)
+        self.modified = False
+        self.filepath = None
+        self._server_url = server_url
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Thin status bar
+        bar = QWidget()
+        bar.setFixedHeight(26)
+        bar.setStyleSheet(f"background:{PANEL};border-bottom:1px solid {BORDER};")
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(10, 0, 8, 0)
+        self._status = QLabel("Loading…")
+        self._status.setStyleSheet(f"color:{DIM};font-size:11px;")
+        bl.addWidget(self._status)
+        bl.addStretch()
+        reload_btn = QPushButton("↺")
+        reload_btn.setFixedSize(22, 22)
+        reload_btn.setToolTip("Reload")
+        reload_btn.setStyleSheet(
+            f"QPushButton{{background:transparent;color:{DIM};border:none;font-size:13px;}}"
+            f"QPushButton:hover{{color:{TEXT};}}"
+        )
+        reload_btn.clicked.connect(self._reload)
+        bl.addWidget(reload_btn)
+        root.addWidget(bar)
+
+        if _WEBENGINE:
+            self.view = QWebEngineView()
+            self.view.loadFinished.connect(
+                lambda ok: self._status.setText("Ready" if ok else "⚠ Could not load — is the server running?")
+            )
+            self._load_page()
+            root.addWidget(self.view)
+        else:
+            lbl = QLabel(
+                "PyQtWebEngine is not installed.\n\n"
+                "Run:  pip install PyQtWebEngine\n"
+                "then restart sojunote."
+            )
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setStyleSheet(f"color:{DIM};font-size:13px;")
+            root.addWidget(lbl)
+
+    def _load_page(self):
+        # Prefer file:// from the local build; fall back to the HTTP server URL.
+        if os.path.exists(_COLLAB_INDEX):
+            self.view.load(QUrl.fromLocalFile(_COLLAB_INDEX))
+            self._status.setText("Loading from local build…")
+        else:
+            self.view.load(QUrl(self._server_url))
+            self._status.setText(f"Loading from {self._server_url}…")
+
+    def _reload(self):
+        if _WEBENGINE:
+            self._load_page()
+
+    def title(self):
+        return "Collab"
+
+
 # ── Tab widget ────────────────────────────────────────────────────────────────
 
 class NoteTab(QWidget):
@@ -1124,6 +1205,8 @@ class Pad(QMainWindow):
 
         self._build_menus()
         self._build_toolbar()
+        self._collab_proc = None
+        self._start_collab_server()
         self.new_tab()
 
     def current_editor(self):
@@ -1334,9 +1417,10 @@ class Pad(QMainWindow):
     # ── Tabs ──────────────────────────────────────────────────────────────────
 
     def _new_tab_prompt(self):
+        has_collab = _WEBENGINE and os.path.exists(_COLLAB_INDEX)
         dlg = QDialog(self)
         dlg.setWindowTitle("New Tab")
-        dlg.setFixedSize(240, 110)
+        dlg.setFixedSize(320 if has_collab else 240, 110)
         layout = QVBoxLayout(dlg)
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
@@ -1349,6 +1433,10 @@ class Pad(QMainWindow):
         cvs.clicked.connect(lambda: (dlg.accept(), self.new_canvas_tab()))
         btns.addWidget(txt)
         btns.addWidget(cvs)
+        if has_collab:
+            col = QPushButton("Collab")
+            col.clicked.connect(lambda: (dlg.accept(), self.new_collab_tab()))
+            btns.addWidget(col)
         layout.addLayout(btns)
         dlg.exec_()
 
@@ -1379,6 +1467,40 @@ class Pad(QMainWindow):
         if filepath:
             self._load_into(tab, filepath)
         tab.editor.setFocus()
+        return tab
+
+    # ── Collab server lifecycle ───────────────────────────────────────────────
+
+    def _start_collab_server(self):
+        npx = shutil.which('npx')
+        tsx = os.path.join(_COLLAB_DIR, 'src', 'start.ts')
+        if not npx or not os.path.exists(tsx):
+            return
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+        try:
+            self._collab_proc = subprocess.Popen(
+                [npx, 'tsx', tsx],
+                cwd=_COLLAB_DIR,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except Exception:
+            self._collab_proc = None
+
+    def _stop_collab_server(self):
+        if self._collab_proc:
+            self._collab_proc.terminate()
+            try:
+                self._collab_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self._collab_proc.kill()
+            self._collab_proc = None
+
+    def new_collab_tab(self):
+        tab = CollabTab(self)
+        index = self.tabs.addTab(tab, tab.title())
+        self.tabs.setCurrentIndex(index)
         return tab
 
     def close_tab(self, index):
@@ -1696,6 +1818,7 @@ class Pad(QMainWindow):
     # ── Close ─────────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
+        self._stop_collab_server()
         for i in range(self.tabs.count()):
             tab = self.tabs.widget(i)
             if tab.modified:
