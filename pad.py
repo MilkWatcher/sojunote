@@ -376,25 +376,27 @@ class LineNumberGutter(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(event.rect(), QColor(DARK))
-        layout = self.editor.document().documentLayout()
-        scroll_y = self.editor.verticalScrollBar().value()
-        bottom = self.editor.viewport().height()
         painter.setFont(QFont("Consolas", 9))
         painter.setPen(QColor("#282828"))
+
+        vp_offset = self.editor.viewport().pos().y()
+        page_bottom = vp_offset + self.editor.viewport().height()
+
         block = self.editor.document().begin()
         n = 0
         while block.isValid():
             n += 1
-            br = layout.blockBoundingRect(block)
-            y = br.top() - scroll_y
-            h = br.height()
-            if y + h >= 0 and y <= bottom:
+            cursor = QTextCursor(block)
+            rect = self.editor.cursorRect(cursor)
+            y = rect.top() + vp_offset
+            h = max(rect.height(), 1)
+            if y > page_bottom:
+                break
+            if y + h >= 0:
                 painter.drawText(
-                    QRect(0, int(y), self._w - 5, max(1, int(h))),
+                    QRect(0, y, self._w - 5, h),
                     Qt.AlignRight | Qt.AlignVCenter, str(n)
                 )
-            elif y > bottom:
-                break
             block = block.next()
         painter.end()
 
