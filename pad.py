@@ -635,38 +635,76 @@ class MoveItemCmd(QUndoCommand):
     def undo(self): self._item.setPos(self._old)
 
 
-class CanvasTextBox(QGraphicsProxyWidget):
+class CanvasTextBox(QGraphicsItem):
+    HEADER_H = 24
+    W, H = 220, 160
+
     def __init__(self, pos, bg="#1e2030"):
         super().__init__()
         self.bg = bg
-        container = QWidget()
-        container.setStyleSheet(
-            f"QWidget {{ background: {bg}; border-radius: 6px; }}"
-            f"QTextEdit {{ background: transparent; color: #d0d0d0; border: none; "
-            f"font-family: Consolas; font-size: 12px; }}"
-        )
-        layout = QVBoxLayout(container)
-        layout.setContentsMargins(8, 8, 8, 8)
+        self._w, self._h = self.W, self.H
+
+        self._proxy = QGraphicsProxyWidget(self)
+        inner = QWidget()
+        inner.setStyleSheet("background: transparent;")
+        vl = QVBoxLayout(inner)
+        vl.setContentsMargins(2, 2, 2, 2)
         self.edit = QTextEdit()
-        self.edit.setMinimumSize(160, 80)
-        layout.addWidget(self.edit)
-        container.resize(200, 150)
-        self.setWidget(container)
+        self.edit.setStyleSheet(
+            "QTextEdit { background: transparent; color: #d0d0d0; border: none; "
+            "font-family: Consolas; font-size: 12px; }"
+        )
+        self.edit.setFrameStyle(0)
+        vl.addWidget(self.edit)
+        inner.resize(self._w - 8, self._h - self.HEADER_H - 4)
+        self._proxy.setWidget(inner)
+        self._proxy.setPos(4, self.HEADER_H + 2)
+
         self.setPos(pos)
-        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable)
+        self.setFlags(
+            QGraphicsItem.ItemIsMovable |
+            QGraphicsItem.ItemIsSelectable |
+            QGraphicsItem.ItemSendsGeometryChanges
+        )
+
+    def boundingRect(self):
+        return QRectF(0, 0, self._w, self._h)
+
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(QPainter.Antialiasing)
+        # Card body
+        painter.setBrush(QBrush(QColor(self.bg)))
+        painter.setPen(Qt.NoPen)
+        painter.drawRoundedRect(QRectF(0, 0, self._w, self._h), 8, 8)
+        # Header strip (darker)
+        hcol = QColor(self.bg).darker(160)
+        painter.setBrush(QBrush(hcol))
+        painter.drawRoundedRect(QRectF(0, 0, self._w, self.HEADER_H + 6), 8, 8)
+        painter.drawRect(QRectF(0, self.HEADER_H - 2, self._w, 8))
+        # Drag-handle dots
+        painter.setBrush(QBrush(QColor(255, 255, 255, 60)))
+        painter.setPen(Qt.NoPen)
+        for xi in range(3):
+            for yi in range(2):
+                painter.drawEllipse(
+                    int(self._w // 2 - 8 + xi * 8),
+                    int(self.HEADER_H // 2 - 3 + yi * 6), 3, 3)
+        # Selection border
+        if int(option.state) & 1:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(QColor("#66bb6a"), 1.5))
+            painter.drawRoundedRect(QRectF(0.75, 0.75, self._w - 1.5, self._h - 1.5), 8, 8)
 
     def to_dict(self):
         p = self.pos()
-        s = self.widget().size()
         return {"kind": "text", "x": p.x(), "y": p.y(),
-                "w": s.width(), "h": s.height(),
+                "w": self._w, "h": self._h,
                 "bg": self.bg, "html": self.edit.toHtml()}
 
     @staticmethod
     def from_dict(d):
         item = CanvasTextBox(QPointF(d["x"], d["y"]), d.get("bg", "#1e2030"))
         item.edit.setHtml(d.get("html", ""))
-        item.widget().resize(int(d.get("w", 200)), int(d.get("h", 150)))
         return item
 
 
@@ -754,6 +792,7 @@ class CanvasView(QGraphicsView):
         self.pen_width = 2
         self._draw_path = None
         self._draw_item = None
+        self._draw_prev = None
         self._drag_start = {}
 
         sc_undo = QShortcut(QKeySequence.Undo, self)
@@ -784,9 +823,10 @@ class CanvasView(QGraphicsView):
             if self.tool == "text":
                 self._add_text_box(sp); return
             elif self.tool == "image":
-                self._add_image(sp); return
+                self._add_image(); return
             elif self.tool == "draw":
                 self._draw_path = QPainterPath(sp)
+                self._draw_prev = sp
                 self._draw_item = CanvasStroke(self._draw_path, self.pen_color, self.pen_width)
                 self._scene.addItem(self._draw_item); return
             elif self.tool == "erase":
@@ -798,8 +838,13 @@ class CanvasView(QGraphicsView):
     def mouseMoveEvent(self, event):
         sp = self.mapToScene(event.pos())
         if self.tool == "draw" and self._draw_path and event.buttons() & Qt.LeftButton:
-            self._draw_path.lineTo(sp)
-            self._draw_item.setPath(self._draw_path); return
+            prev = self._draw_prev
+            mid = QPointF((prev.x() + sp.x()) / 2, (prev.y() + sp.y()) / 2)
+            self._draw_path.quadTo(prev, mid)
+            self._draw_prev = sp
+            self._draw_item.setPath(self._draw_path)
+            self.viewport().update()
+            return
         elif self.tool == "erase" and event.buttons() & Qt.LeftButton:
             self._erase_at(sp); return
         super().mouseMoveEvent(event)
@@ -810,7 +855,9 @@ class CanvasView(QGraphicsView):
                 self._scene.removeItem(self._draw_item)
                 stroke = CanvasStroke(self._draw_path, self.pen_color, self.pen_width)
                 self.undo_stack.push(AddItemCmd(self._scene, stroke))
-                self._draw_path = None; self._draw_item = None
+                self._draw_path = None
+                self._draw_item = None
+                self._draw_prev = None
                 self.changed.emit(); return
             elif self.tool == "select" and self._drag_start:
                 for item, old_pos in self._drag_start.items():
@@ -835,7 +882,7 @@ class CanvasView(QGraphicsView):
         self.undo_stack.push(AddItemCmd(self._scene, box))
         self.changed.emit()
 
-    def _add_image(self, pos):
+    def _add_image(self):
         path, _ = QFileDialog.getOpenFileName(
             self, "Insert Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)")
         if not path:
@@ -846,11 +893,15 @@ class CanvasView(QGraphicsView):
             return
         if pix.width() > 600:
             pix = pix.scaledToWidth(600, Qt.SmoothTransformation)
-        self.undo_stack.push(AddItemCmd(self._scene, CanvasImageItem(pix, pos, path)))
+        centre = self.mapToScene(self.viewport().rect().center())
+        place = centre - QPointF(pix.width() / 2, pix.height() / 2)
+        self.undo_stack.push(AddItemCmd(self._scene, CanvasImageItem(pix, place, path)))
         self.changed.emit()
 
     def _erase_at(self, pos):
-        for item in self._scene.items(QRectF(pos.x() - 10, pos.y() - 10, 20, 20)):
+        hit = QPainterPath()
+        hit.addEllipse(pos, 12, 12)
+        for item in self._scene.items(hit):
             if isinstance(item, CanvasStroke):
                 self.undo_stack.push(RemoveItemCmd(self._scene, item))
                 self.changed.emit()
@@ -882,51 +933,49 @@ class CanvasTab(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ── Canvas toolbar ──
-        tb = QWidget()
-        tb.setFixedHeight(36)
-        tb.setStyleSheet(f"background: {PANEL}; border-bottom: 1px solid {BORDER};")
-        tbl = QHBoxLayout(tb)
-        tbl.setContentsMargins(8, 4, 8, 4)
-        tbl.setSpacing(4)
-
         self.canvas = CanvasView()
         self.canvas.changed.connect(self._on_changed)
 
+        # ── Canvas toolbar (QToolBar for overflow support) ──
+        tb = QToolBar()
+        tb.setMovable(False)
+        tb.setFloatable(False)
+        tb.setContextMenuPolicy(Qt.PreventContextMenu)
+        tb.setIconSize(QSize(16, 16))
+
         self._tool_btns = {}
         for tool, label, tip in [
-            ("select", "↖", "Select / Move"),
-            ("text",   "T",  "Text Card"),
-            ("draw",   "✎",  "Draw"),
-            ("erase",  "⌫",  "Erase Strokes"),
-            ("image",  "⬜", "Image"),
+            ("select", "↖ Select", "Select / Move  (drag from header to move cards)"),
+            ("text",   "T Card",   "Add Text Card"),
+            ("draw",   "✎ Draw",   "Freehand Draw"),
+            ("erase",  "⌫ Erase",  "Erase Strokes"),
+            ("image",  "⬜ Image",  "Insert Image"),
         ]:
             btn = QToolButton()
             btn.setText(label)
             btn.setToolTip(tip)
             btn.setCheckable(True)
-            btn.setFixedSize(28, 28)
             btn.setStyleSheet(
                 f"QToolButton {{ background: transparent; color: {TEXT}; border: none; "
-                f"border-radius: 3px; font-size: 13px; }}"
+                f"border-radius: 3px; padding: 4px 7px; font-size: 12px; }}"
                 f"QToolButton:hover {{ background: {ACCENT}; }}"
                 f"QToolButton:checked {{ background: {ACCENT}; color: #ffffff; }}"
             )
             btn.clicked.connect(lambda _, t=tool: self._set_tool(t))
-            tbl.addWidget(btn)
+            tb.addWidget(btn)
             self._tool_btns[tool] = btn
 
-        tbl.addWidget(_cvs_sep())
+        tb.addSeparator()
 
         self._pen_swatch = QToolButton()
-        self._pen_swatch.setFixedSize(24, 24)
+        self._pen_swatch.setFixedSize(22, 22)
         self._pen_swatch.setToolTip("Draw colour")
         self._pen_swatch.setStyleSheet(
             "QToolButton { background: #e0e0e0; border-radius: 3px; "
-            f"border: 1px solid {BORDER}; }}"
+            f"border: 1px solid {BORDER}; margin: 3px; }}"
         )
         self._pen_swatch.clicked.connect(self._pick_pen_color)
-        tbl.addWidget(self._pen_swatch)
+        tb.addWidget(self._pen_swatch)
 
         self._pen_width = QSpinBox()
         self._pen_width.setRange(1, 20)
@@ -934,25 +983,24 @@ class CanvasTab(QWidget):
         self._pen_width.setFixedWidth(52)
         self._pen_width.setToolTip("Pen width")
         self._pen_width.valueChanged.connect(lambda v: setattr(self.canvas, "pen_width", v))
-        tbl.addWidget(self._pen_width)
+        tb.addWidget(self._pen_width)
 
-        tbl.addStretch()
+        tb.addSeparator()
 
         for label, slot, tip in [
-            ("↩", self.canvas.undo_stack.undo, "Undo  Ctrl+Z"),
-            ("↪", self.canvas.undo_stack.redo, "Redo  Ctrl+Shift+Z"),
+            ("↩ Undo", self.canvas.undo_stack.undo, "Undo  Ctrl+Z"),
+            ("↪ Redo", self.canvas.undo_stack.redo, "Redo  Ctrl+Shift+Z"),
         ]:
             btn = QToolButton()
             btn.setText(label)
             btn.setToolTip(tip)
-            btn.setFixedSize(28, 28)
             btn.setStyleSheet(
                 f"QToolButton {{ background: transparent; color: {TEXT}; border: none; "
-                f"border-radius: 3px; font-size: 14px; }}"
+                f"border-radius: 3px; padding: 4px 7px; font-size: 12px; }}"
                 f"QToolButton:hover {{ background: {ACCENT}; }}"
             )
             btn.clicked.connect(slot)
-            tbl.addWidget(btn)
+            tb.addWidget(btn)
 
         root.addWidget(tb)
         root.addWidget(self.canvas)
@@ -1211,6 +1259,7 @@ class Pad(QMainWindow):
         self.toolbar = QToolBar("Format")
         self.toolbar.setMovable(False)
         self.toolbar.setIconSize(QSize(22, 22))
+        self.toolbar.setContextMenuPolicy(Qt.PreventContextMenu)
         self.addToolBar(self.toolbar)
 
         def tb(label, fn, shortcut=None, checkable=False, tip=None):
