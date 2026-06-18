@@ -736,11 +736,14 @@ class Pad(QMainWindow):
         tb("</>", self.insert_code_block,   "Ctrl+Shift+K", tip="Insert Code Block")
         self.toolbar.addSeparator()
 
-        tb("▦",  self.insert_table,        tip="Insert Table")
-        tb("•",  self.insert_bullet_list,  tip="Bullet List")
-        tb("1.", self.insert_numbered_list, tip="Numbered List")
-        tb("☐",  self.insert_checkbox,     tip="Insert Checkbox")
-        tb("⬜", self.insert_image,         tip="Insert Image")
+        ins_btn = self._collapse_btn("◀ insert")
+        self._ins_widgets = []
+        self._ins_widgets.append(tb("▦",  self.insert_table,        tip="Insert Table"))
+        self._ins_widgets.append(tb("•",  self.insert_bullet_list,  tip="Bullet List"))
+        self._ins_widgets.append(tb("1.", self.insert_numbered_list, tip="Numbered List"))
+        self._ins_widgets.append(tb("☐",  self.insert_checkbox,     tip="Insert Checkbox"))
+        ins_btn.clicked.connect(lambda: self._toggle_section(ins_btn, self._ins_widgets))
+        tb("⬜", self.insert_image, tip="Insert Image")
         self.toolbar.addSeparator()
 
         tb("H1", lambda: self.set_heading(22), tip="Heading 1")
