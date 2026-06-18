@@ -275,7 +275,7 @@ class PadEditor(QTextEdit):
         self.document().contentsChanged.connect(self._schedule_fmt)
         # 4-space tab width
         from PyQt5.QtGui import QFontMetricsF
-        self.setTabStopDistance(QFontMetricsF(self.font()).horizontalAdvance(' ') * 4)
+        self.setTabStopDistance(QFontMetricsF(self.font()).horizontalAdvance(' ') * 5)
 
     def _schedule_fmt(self):
         if not self._fmt_applying:
