@@ -1,20 +1,25 @@
 import sys
 import os
 import re
+import json
+from datetime import datetime
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QTextEdit, QTabWidget, QWidget,
     QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
     QColorDialog, QDialog, QLabel, QLineEdit, QPushButton,
     QHBoxLayout, QCheckBox, QInputDialog, QSizePolicy, QToolButton,
-    QComboBox, QSpinBox, QFormLayout, QMenu
+    QComboBox, QSpinBox, QFormLayout, QMenu,
+    QGraphicsView, QGraphicsScene, QGraphicsProxyWidget,
+    QGraphicsRectItem, QGraphicsPathItem, QGraphicsPixmapItem,
+    QGraphicsItem, QShortcut, QUndoStack, QUndoCommand
 )
 from PyQt5.QtGui import (
     QTextCharFormat, QColor, QFont, QTextCursor, QKeySequence,
     QIcon, QTextDocument, QPixmap, QPainter, QSyntaxHighlighter,
     QTextBlockFormat, QTextListFormat, QTextTableFormat, QImage,
-    QBrush, QTextFrameFormat, QTextLength
+    QBrush, QTextFrameFormat, QTextLength, QPainterPath, QPen
 )
-from PyQt5.QtCore import Qt, QSize, QRect, QTimer, QUrl, QByteArray, QBuffer, QIODevice
+from PyQt5.QtCore import Qt, QSize, QRect, QTimer, QUrl, QByteArray, QBuffer, QIODevice, pyqtSignal, QPointF, QRectF
 from PyQt5.QtPrintSupport import QPrinter, QPrintDialog
 
 
@@ -593,6 +598,427 @@ class FindReplaceDialog(QDialog):
             self.parent().status.showMessage(f"Replaced {count} occurrence(s)", 3000)
 
 
+# ── Canvas ────────────────────────────────────────────────────────────────────
+
+def _cvs_sep():
+    w = QWidget()
+    w.setFixedSize(1, 20)
+    w.setStyleSheet(f"background: {BORDER};")
+    return w
+
+
+class AddItemCmd(QUndoCommand):
+    def __init__(self, scene, item):
+        super().__init__("Add")
+        self._scene = scene
+        self._item = item
+    def redo(self): self._scene.addItem(self._item)
+    def undo(self): self._scene.removeItem(self._item)
+
+
+class RemoveItemCmd(QUndoCommand):
+    def __init__(self, scene, item):
+        super().__init__("Remove")
+        self._scene = scene
+        self._item = item
+    def redo(self): self._scene.removeItem(self._item)
+    def undo(self): self._scene.addItem(self._item)
+
+
+class MoveItemCmd(QUndoCommand):
+    def __init__(self, item, old_pos, new_pos):
+        super().__init__("Move")
+        self._item = item
+        self._old = old_pos
+        self._new = new_pos
+    def redo(self): self._item.setPos(self._new)
+    def undo(self): self._item.setPos(self._old)
+
+
+class CanvasTextBox(QGraphicsProxyWidget):
+    def __init__(self, pos, bg="#1e2030"):
+        super().__init__()
+        self.bg = bg
+        container = QWidget()
+        container.setStyleSheet(
+            f"QWidget {{ background: {bg}; border-radius: 6px; }}"
+            f"QTextEdit {{ background: transparent; color: #d0d0d0; border: none; "
+            f"font-family: Consolas; font-size: 12px; }}"
+        )
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(8, 8, 8, 8)
+        self.edit = QTextEdit()
+        self.edit.setMinimumSize(160, 80)
+        layout.addWidget(self.edit)
+        container.resize(200, 150)
+        self.setWidget(container)
+        self.setPos(pos)
+        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable)
+
+    def to_dict(self):
+        p = self.pos()
+        s = self.widget().size()
+        return {"kind": "text", "x": p.x(), "y": p.y(),
+                "w": s.width(), "h": s.height(),
+                "bg": self.bg, "html": self.edit.toHtml()}
+
+    @staticmethod
+    def from_dict(d):
+        item = CanvasTextBox(QPointF(d["x"], d["y"]), d.get("bg", "#1e2030"))
+        item.edit.setHtml(d.get("html", ""))
+        item.widget().resize(int(d.get("w", 200)), int(d.get("h", 150)))
+        return item
+
+
+class CanvasImageItem(QGraphicsPixmapItem):
+    def __init__(self, pixmap, pos, source_path=""):
+        super().__init__(pixmap)
+        self.source_path = source_path
+        self._orig = pixmap
+        self.setPos(pos)
+        self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable)
+
+    def to_dict(self):
+        p = self.pos()
+        s = self.pixmap().size()
+        d = {"kind": "image", "x": p.x(), "y": p.y(),
+             "w": s.width(), "h": s.height(), "path": self.source_path}
+        if not os.path.exists(self.source_path):
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.WriteOnly)
+            self._orig.save(buf, "PNG")
+            buf.close()
+            d["b64"] = bytes(ba.toBase64()).decode("ascii")
+        return d
+
+    @staticmethod
+    def from_dict(d):
+        pix = None
+        if d.get("path") and os.path.exists(d["path"]):
+            pix = QPixmap(d["path"])
+        elif d.get("b64"):
+            ba = QByteArray.fromBase64(d["b64"].encode("ascii"))
+            pix = QPixmap()
+            pix.loadFromData(ba, "PNG")
+        if not pix or pix.isNull():
+            return None
+        w, h = int(d.get("w", pix.width())), int(d.get("h", pix.height()))
+        pix = pix.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        return CanvasImageItem(pix, QPointF(d["x"], d["y"]), d.get("path", ""))
+
+
+class CanvasStroke(QGraphicsPathItem):
+    def __init__(self, path, color="#e0e0e0", width=2):
+        super().__init__(path)
+        self.stroke_color = color
+        self.stroke_width = width
+        self.setPen(QPen(QColor(color), width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        self.setBrush(Qt.NoBrush)
+
+    def to_dict(self):
+        path = self.path()
+        pts = [[path.elementAt(i).x, path.elementAt(i).y]
+               for i in range(path.elementCount())]
+        return {"kind": "stroke", "color": self.stroke_color,
+                "width": self.stroke_width, "pts": pts}
+
+    @staticmethod
+    def from_dict(d):
+        pts = d.get("pts", [])
+        if len(pts) < 2:
+            return None
+        path = QPainterPath(QPointF(pts[0][0], pts[0][1]))
+        for p in pts[1:]:
+            path.lineTo(QPointF(p[0], p[1]))
+        return CanvasStroke(path, d.get("color", "#e0e0e0"), d.get("width", 2))
+
+
+class CanvasView(QGraphicsView):
+    changed = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self._scene.setSceneRect(-5000, -5000, 10000, 10000)
+        self.setScene(self._scene)
+        self.setRenderHint(QPainter.Antialiasing)
+        self.setDragMode(QGraphicsView.RubberBandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setBackgroundBrush(QBrush(QColor(DARK)))
+
+        self.undo_stack = QUndoStack(self)
+
+        self.tool = "select"
+        self.pen_color = "#e0e0e0"
+        self.pen_width = 2
+        self._draw_path = None
+        self._draw_item = None
+        self._drag_start = {}
+
+        sc_undo = QShortcut(QKeySequence.Undo, self)
+        sc_undo.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_undo.activated.connect(self.undo_stack.undo)
+        sc_redo = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        sc_redo.setContext(Qt.WidgetWithChildrenShortcut)
+        sc_redo.activated.connect(self.undo_stack.redo)
+
+    def set_tool(self, tool):
+        self.tool = tool
+        if tool == "select":
+            self.setDragMode(QGraphicsView.RubberBandDrag)
+            self.setCursor(Qt.ArrowCursor)
+        else:
+            self.setDragMode(QGraphicsView.NoDrag)
+            self.setCursor(Qt.CrossCursor if tool in ("text", "image", "draw") else Qt.ForbiddenCursor)
+
+    def wheelEvent(self, event):
+        factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
+        new_scale = self.transform().m11() * factor
+        if 0.2 <= new_scale <= 4.0:
+            self.scale(factor, factor)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            sp = self.mapToScene(event.pos())
+            if self.tool == "text":
+                self._add_text_box(sp); return
+            elif self.tool == "image":
+                self._add_image(sp); return
+            elif self.tool == "draw":
+                self._draw_path = QPainterPath(sp)
+                self._draw_item = CanvasStroke(self._draw_path, self.pen_color, self.pen_width)
+                self._scene.addItem(self._draw_item); return
+            elif self.tool == "erase":
+                self._erase_at(sp); return
+            else:
+                self._drag_start = {item: item.pos() for item in self._scene.selectedItems()}
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        sp = self.mapToScene(event.pos())
+        if self.tool == "draw" and self._draw_path and event.buttons() & Qt.LeftButton:
+            self._draw_path.lineTo(sp)
+            self._draw_item.setPath(self._draw_path); return
+        elif self.tool == "erase" and event.buttons() & Qt.LeftButton:
+            self._erase_at(sp); return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            if self.tool == "draw" and self._draw_item:
+                self._scene.removeItem(self._draw_item)
+                stroke = CanvasStroke(self._draw_path, self.pen_color, self.pen_width)
+                self.undo_stack.push(AddItemCmd(self._scene, stroke))
+                self._draw_path = None; self._draw_item = None
+                self.changed.emit(); return
+            elif self.tool == "select" and self._drag_start:
+                for item, old_pos in self._drag_start.items():
+                    if item.pos() != old_pos:
+                        self.undo_stack.push(MoveItemCmd(item, old_pos, item.pos()))
+                        self.changed.emit()
+                self._drag_start = {}
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Delete, Qt.Key_Backspace):
+            for item in self._scene.selectedItems():
+                self.undo_stack.push(RemoveItemCmd(self._scene, item))
+            self.changed.emit()
+        super().keyPressEvent(event)
+
+    def _add_text_box(self, pos):
+        color = QColorDialog.getColor(QColor("#1e2030"), self, "Card Colour")
+        if not color.isValid():
+            color = QColor("#1e2030")
+        box = CanvasTextBox(pos, color.name())
+        self.undo_stack.push(AddItemCmd(self._scene, box))
+        self.changed.emit()
+
+    def _add_image(self, pos):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Insert Image", "", "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp)")
+        if not path:
+            return
+        pix = QPixmap(path)
+        if pix.isNull():
+            QMessageBox.warning(self, "Image", "Could not load image.")
+            return
+        if pix.width() > 600:
+            pix = pix.scaledToWidth(600, Qt.SmoothTransformation)
+        self.undo_stack.push(AddItemCmd(self._scene, CanvasImageItem(pix, pos, path)))
+        self.changed.emit()
+
+    def _erase_at(self, pos):
+        for item in self._scene.items(QRectF(pos.x() - 10, pos.y() - 10, 20, 20)):
+            if isinstance(item, CanvasStroke):
+                self.undo_stack.push(RemoveItemCmd(self._scene, item))
+                self.changed.emit()
+
+    def serialize(self):
+        items = [item.to_dict() for item in self._scene.items() if hasattr(item, "to_dict")]
+        return {"type": "canvas", "items": items}
+
+    def deserialize(self, data):
+        self._scene.clear()
+        for d in data.get("items", []):
+            kind = d.get("kind")
+            item = None
+            if kind == "text":    item = CanvasTextBox.from_dict(d)
+            elif kind == "image": item = CanvasImageItem.from_dict(d)
+            elif kind == "stroke":item = CanvasStroke.from_dict(d)
+            if item:
+                self._scene.addItem(item)
+        self.undo_stack.clear()
+
+
+class CanvasTab(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.filepath = None
+        self.modified = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # ── Canvas toolbar ──
+        tb = QWidget()
+        tb.setFixedHeight(36)
+        tb.setStyleSheet(f"background: {PANEL}; border-bottom: 1px solid {BORDER};")
+        tbl = QHBoxLayout(tb)
+        tbl.setContentsMargins(8, 4, 8, 4)
+        tbl.setSpacing(4)
+
+        self.canvas = CanvasView()
+        self.canvas.changed.connect(self._on_changed)
+
+        self._tool_btns = {}
+        for tool, label, tip in [
+            ("select", "↖", "Select / Move"),
+            ("text",   "T",  "Text Card"),
+            ("draw",   "✎",  "Draw"),
+            ("erase",  "⌫",  "Erase Strokes"),
+            ("image",  "⬜", "Image"),
+        ]:
+            btn = QToolButton()
+            btn.setText(label)
+            btn.setToolTip(tip)
+            btn.setCheckable(True)
+            btn.setFixedSize(28, 28)
+            btn.setStyleSheet(
+                f"QToolButton {{ background: transparent; color: {TEXT}; border: none; "
+                f"border-radius: 3px; font-size: 13px; }}"
+                f"QToolButton:hover {{ background: {ACCENT}; }}"
+                f"QToolButton:checked {{ background: {ACCENT}; color: #ffffff; }}"
+            )
+            btn.clicked.connect(lambda _, t=tool: self._set_tool(t))
+            tbl.addWidget(btn)
+            self._tool_btns[tool] = btn
+
+        tbl.addWidget(_cvs_sep())
+
+        self._pen_swatch = QToolButton()
+        self._pen_swatch.setFixedSize(24, 24)
+        self._pen_swatch.setToolTip("Draw colour")
+        self._pen_swatch.setStyleSheet(
+            "QToolButton { background: #e0e0e0; border-radius: 3px; "
+            f"border: 1px solid {BORDER}; }}"
+        )
+        self._pen_swatch.clicked.connect(self._pick_pen_color)
+        tbl.addWidget(self._pen_swatch)
+
+        self._pen_width = QSpinBox()
+        self._pen_width.setRange(1, 20)
+        self._pen_width.setValue(2)
+        self._pen_width.setFixedWidth(52)
+        self._pen_width.setToolTip("Pen width")
+        self._pen_width.valueChanged.connect(lambda v: setattr(self.canvas, "pen_width", v))
+        tbl.addWidget(self._pen_width)
+
+        tbl.addStretch()
+
+        for label, slot, tip in [
+            ("↩", self.canvas.undo_stack.undo, "Undo  Ctrl+Z"),
+            ("↪", self.canvas.undo_stack.redo, "Redo  Ctrl+Shift+Z"),
+        ]:
+            btn = QToolButton()
+            btn.setText(label)
+            btn.setToolTip(tip)
+            btn.setFixedSize(28, 28)
+            btn.setStyleSheet(
+                f"QToolButton {{ background: transparent; color: {TEXT}; border: none; "
+                f"border-radius: 3px; font-size: 14px; }}"
+                f"QToolButton:hover {{ background: {ACCENT}; }}"
+            )
+            btn.clicked.connect(slot)
+            tbl.addWidget(btn)
+
+        root.addWidget(tb)
+        root.addWidget(self.canvas)
+
+        self._set_tool("select")
+
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setSingleShot(True)
+        self._auto_timer.setInterval(2000)
+        self._auto_timer.timeout.connect(self._auto_save)
+
+    def _set_tool(self, tool):
+        self.canvas.set_tool(tool)
+        for t, btn in self._tool_btns.items():
+            btn.setChecked(t == tool)
+
+    def _pick_pen_color(self):
+        color = QColorDialog.getColor(QColor(self.canvas.pen_color), self, "Pen Colour")
+        if color.isValid():
+            self.canvas.pen_color = color.name()
+            self._pen_swatch.setStyleSheet(
+                f"QToolButton {{ background: {color.name()}; border-radius: 3px; "
+                f"border: 1px solid {BORDER}; }}"
+            )
+
+    def _on_changed(self):
+        self.modified = True
+        idx = self._find_tab_index()
+        if idx >= 0:
+            mw = self._main_window()
+            if mw:
+                mw.tabs.setTabText(idx, "• " + self.title())
+        self._auto_timer.start()
+
+    def _auto_save(self):
+        if not self.filepath:
+            return
+        try:
+            with open(self.filepath, "w", encoding="utf-8") as f:
+                json.dump(self.canvas.serialize(), f)
+            self.modified = False
+            mw = self._main_window()
+            if mw:
+                mw.status.showMessage(f"Auto-saved {datetime.now().strftime('%H:%M')}", 3000)
+                idx = self._find_tab_index()
+                if idx >= 0:
+                    mw.tabs.setTabText(idx, self.title())
+        except Exception:
+            pass
+
+    def _main_window(self):
+        p = self.parent()
+        while p and not isinstance(p, QMainWindow):
+            p = p.parent()
+        return p
+
+    def _find_tab_index(self):
+        mw = self._main_window()
+        if mw:
+            return mw.tabs.indexOf(self)
+        return -1
+
+    def title(self):
+        return os.path.basename(self.filepath) if self.filepath else "canvas"
+
+
 # ── Tab widget ────────────────────────────────────────────────────────────────
 
 class NoteTab(QWidget):
@@ -641,7 +1067,7 @@ class Pad(QMainWindow):
             f"padding: 2px 6px; font-size: 13px; }}"
             f"QToolButton:hover {{ color: {TEXT}; background: {ACCENT}; border-radius: 3px; }}"
         )
-        add_btn.clicked.connect(self.new_tab)
+        add_btn.clicked.connect(self._new_tab_prompt)
         self.tabs.setCornerWidget(add_btn, Qt.TopRightCorner)
 
         self.status = self.statusBar()
@@ -654,7 +1080,7 @@ class Pad(QMainWindow):
 
     def current_editor(self):
         tab = self.tabs.currentWidget()
-        return tab.editor if tab else None
+        return tab.editor if isinstance(tab, NoteTab) else None
 
     def current_tab(self):
         return self.tabs.currentWidget()
@@ -852,9 +1278,47 @@ class Pad(QMainWindow):
     def toggle_line_numbers(self):
         self._line_nums = not self._line_nums
         for i in range(self.tabs.count()):
-            self.tabs.widget(i).gutter.setVisible(self._line_nums)
+            tab = self.tabs.widget(i)
+            if isinstance(tab, NoteTab):
+                tab.gutter.setVisible(self._line_nums)
 
     # ── Tabs ──────────────────────────────────────────────────────────────────
+
+    def _new_tab_prompt(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("New Tab")
+        dlg.setFixedSize(240, 110)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(10)
+        layout.addWidget(QLabel("Choose tab type:"))
+        btns = QHBoxLayout()
+        txt = QPushButton("Text Note")
+        cvs = QPushButton("Canvas")
+        txt.setDefault(True)
+        txt.clicked.connect(lambda: (dlg.accept(), self.new_tab()))
+        cvs.clicked.connect(lambda: (dlg.accept(), self.new_canvas_tab()))
+        btns.addWidget(txt)
+        btns.addWidget(cvs)
+        layout.addLayout(btns)
+        dlg.exec_()
+
+    def new_canvas_tab(self, filepath=None):
+        tab = CanvasTab(self)
+        index = self.tabs.addTab(tab, tab.title())
+        self.tabs.setCurrentIndex(index)
+        if filepath:
+            try:
+                with open(filepath, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                tab.canvas.deserialize(data)
+                tab.filepath = filepath
+                tab.modified = False
+                self.tabs.setTabText(index, tab.title())
+            except Exception as e:
+                QMessageBox.critical(self, "Error", str(e))
+        tab.canvas.setFocus()
+        return tab
 
     def new_tab(self, filepath=None):
         tab = NoteTab(self)
@@ -882,9 +1346,11 @@ class Pad(QMainWindow):
                 return
         self.tabs.removeTab(index)
         if self.tabs.count() == 0:
-            self.new_tab()
+            self._new_tab_prompt()
 
     def on_tab_change(self, _):
+        is_note = isinstance(self.tabs.currentWidget(), NoteTab)
+        self.toolbar.setVisible(is_note)
         self.update_format_state()
 
     def on_text_changed(self, tab):
@@ -901,9 +1367,13 @@ class Pad(QMainWindow):
 
     def open_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open", "",
-            "Rich Text (*.html *.htm);;Plain Text (*.txt);;All Files (*)")
+            "All Supported (*.html *.htm *.txt *.canvas);;Rich Text (*.html *.htm);;"
+            "Plain Text (*.txt);;Canvas (*.canvas);;All Files (*)")
         if path:
-            self.new_tab(path)
+            if path.lower().endswith(".canvas"):
+                self.new_canvas_tab(path)
+            else:
+                self.new_tab(path)
 
     def _load_into(self, tab, path):
         try:
@@ -933,8 +1403,12 @@ class Pad(QMainWindow):
         tab = self.current_tab()
         if not tab:
             return False
-        path, _ = QFileDialog.getSaveFileName(self, "Save As", tab.title(),
-            "Rich Text (*.html);;Plain Text (*.txt);;All Files (*)")
+        if isinstance(tab, CanvasTab):
+            path, _ = QFileDialog.getSaveFileName(self, "Save As", tab.title(),
+                "Canvas (*.canvas);;All Files (*)")
+        else:
+            path, _ = QFileDialog.getSaveFileName(self, "Save As", tab.title(),
+                "Rich Text (*.html);;Plain Text (*.txt);;All Files (*)")
         if not path:
             return False
         self._write(tab, path)
@@ -946,7 +1420,9 @@ class Pad(QMainWindow):
     def _write(self, tab, path):
         try:
             with open(path, "w", encoding="utf-8") as f:
-                if path.lower().endswith((".html", ".htm")):
+                if isinstance(tab, CanvasTab):
+                    json.dump(tab.canvas.serialize(), f)
+                elif path.lower().endswith((".html", ".htm")):
                     f.write(tab.editor.toHtml())
                 else:
                     f.write(tab.editor.toPlainText())
