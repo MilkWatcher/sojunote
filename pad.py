@@ -14,7 +14,7 @@ from PyQt5.QtGui import (
     QTextBlockFormat, QTextListFormat, QTextTableFormat, QImage,
     QBrush, QTextFrameFormat, QTextLength
 )
-from PyQt5.QtCore import Qt, QSize, QRect, QTimer, QUrl
+from PyQt5.QtCore import Qt, QSize, QRect, QTimer, QUrl, QByteArray, QBuffer, QIODevice
 from PyQt5.QtPrintSupport import QPrinter, QPrintDialog
 
 
@@ -1015,16 +1015,19 @@ class Pad(QMainWindow):
             "Images (*.png *.jpg *.jpeg *.bmp *.gif *.svg *.webp)")
         if not path:
             return
-        qimg = QImage(path)
-        if qimg.isNull():
+        pix = QPixmap(path)
+        if pix.isNull():
             QMessageBox.warning(self, "Insert Image", "Could not load image.")
             return
-        name = QUrl.fromLocalFile(path).toString()
-        e.document().addResource(QTextDocument.ImageResource, QUrl(name), qimg)
-        fmt = QTextImageFormat()
-        fmt.setName(name)
-        fmt.setWidth(min(qimg.width(), 600))
-        e.textCursor().insertImage(fmt)
+        if pix.width() > 600:
+            pix = pix.scaledToWidth(600, Qt.SmoothTransformation)
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.WriteOnly)
+        pix.save(buf, "PNG")
+        buf.close()
+        b64 = bytes(ba.toBase64()).decode('ascii')
+        e.textCursor().insertHtml(f'<img src="data:image/png;base64,{b64}">')
 
     def set_heading(self, pt_size):
         fmt = QTextCharFormat()
