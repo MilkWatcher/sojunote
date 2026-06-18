@@ -1,10 +1,32 @@
-import sys
 import os
 import re
+import sys
 import json
 import shutil
 import subprocess
 from datetime import datetime
+
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QTextEdit, QTabWidget, QWidget,
+    QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
+    QColorDialog, QDialog, QLabel, QLineEdit, QPushButton,
+    QHBoxLayout, QCheckBox, QInputDialog, QToolButton,
+    QComboBox, QSpinBox, QFormLayout, QMenu,
+    QGraphicsView, QGraphicsScene, QGraphicsProxyWidget,
+    QGraphicsPathItem, QGraphicsPixmapItem,
+    QGraphicsItem, QShortcut, QUndoStack, QUndoCommand
+)
+from PyQt5.QtGui import (
+    QTextCharFormat, QColor, QFont, QTextCursor, QKeySequence,
+    QIcon, QTextDocument, QPixmap, QPainter, QSyntaxHighlighter,
+    QTextBlockFormat, QTextListFormat, QTextTableFormat, QTextImageFormat,
+    QBrush, QTextLength, QPainterPath, QPen
+)
+from PyQt5.QtCore import (
+    Qt, QSize, QRect, QTimer, QUrl, QByteArray, QBuffer, QIODevice,
+    pyqtSignal, QPointF, QRectF
+)
+from PyQt5.QtPrintSupport import QPrinter, QPrintDialog
 
 try:
     from PyQt5.QtWebEngineWidgets import QWebEngineView
@@ -12,26 +34,8 @@ try:
 except ImportError:
     _WEBENGINE = False
 
-_COLLAB_DIR   = os.path.join(os.path.expanduser('~'), 'collab-poc')
+_COLLAB_DIR = os.path.join(os.path.expanduser('~'), 'collab-poc')
 _COLLAB_INDEX = os.path.join(_COLLAB_DIR, 'dist-web', 'index.html')
-from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QTextEdit, QTabWidget, QWidget,
-    QVBoxLayout, QToolBar, QAction, QFileDialog, QMessageBox,
-    QColorDialog, QDialog, QLabel, QLineEdit, QPushButton,
-    QHBoxLayout, QCheckBox, QInputDialog, QSizePolicy, QToolButton,
-    QComboBox, QSpinBox, QFormLayout, QMenu,
-    QGraphicsView, QGraphicsScene, QGraphicsProxyWidget,
-    QGraphicsRectItem, QGraphicsPathItem, QGraphicsPixmapItem,
-    QGraphicsItem, QShortcut, QUndoStack, QUndoCommand
-)
-from PyQt5.QtGui import (
-    QTextCharFormat, QColor, QFont, QTextCursor, QKeySequence,
-    QIcon, QTextDocument, QPixmap, QPainter, QSyntaxHighlighter,
-    QTextBlockFormat, QTextListFormat, QTextTableFormat, QImage,
-    QBrush, QTextFrameFormat, QTextLength, QPainterPath, QPen
-)
-from PyQt5.QtCore import Qt, QSize, QRect, QTimer, QUrl, QByteArray, QBuffer, QIODevice, pyqtSignal, QPointF, QRectF
-from PyQt5.QtPrintSupport import QPrinter, QPrintDialog
 
 
 DARK   = "#0d0d0d"
@@ -356,7 +360,6 @@ class PadEditor(QTextEdit):
 
         # Smart backspace: delete both if cursor sits between an empty pair
         if event.key() == Qt.Key_Backspace and not cursor.hasSelection():
-            pos = cursor.position()
             before_cur = self.textCursor()
             before_cur.movePosition(QTextCursor.Left, QTextCursor.KeepAnchor, 1)
             before_ch = before_cur.selectedText()
